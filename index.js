@@ -1,0 +1,252 @@
+/**
+ * dsh-auth-refresh — secure one-click relogin for the dsh web UI.
+ *
+ * Adds exactly two public routes on the web carrier:
+ *
+ *   GET  /__auth-refresh    confirm page: explains the expired session, one button.
+ *   POST /__auth-refresh    loopback + Sec-Fetch-Site fence, then 302 to the
+ *                           current process token URL from
+ *                           ctx.connection.authenticatedUrl(). Cookie minting
+ *                           itself stays inside dsh's own authorizeIndex — this
+ *                           plugin never touches secrets or signing.
+ *   GET  /__dsh-auth/sw.js  the Service Worker (mode injected at serve time).
+ *
+ * Every authenticated index.html receives a one-line probe via
+ * webServer.tapIndex: it registers the worker, or unregisters a stale one when
+ * this plugin is gone (self-cleanup on uninstall).
+ *
+ * The worker only acts on top-level GET navigations that come back 401:
+ *   mode=confirm → swap the 401 body for the confirm page (one click);
+ *   mode=auto    → repair in the background and refetch, no interaction.
+ * Everything else passes through untouched.
+ */
+
+import { readFile } from "node:fs/promises";
+
+const REFRESH_PATH = "/__auth-refresh";
+const SW_PATH = "/__dsh-auth/sw.js";
+
+const COPY = {
+  en: {
+    lang: "en",
+    title: "dsh session expired",
+    lead: "Your dsh browser session ended. This is the normal 30-day renewal — reconnecting takes one click and stays entirely on this machine.",
+    button: "Reconnect",
+    working: "Reconnecting…",
+    done: "Connected. Opening the workspace…",
+    failed: "Reconnect failed. Is dsh web still running? Retry in a moment.",
+    note: "The signed-cookie exchange runs in the background; the token is never displayed.",
+  },
+  zh: {
+    lang: "zh",
+    title: "dsh 会话已过期",
+    lead: "浏览器与 dsh 的登录态已失效。这是每 30 天一次的正常续期，点一下即可重新连接，全程只发生在这台机器上。",
+    button: "重新连接",
+    working: "正在重新连接…",
+    done: "已连接，正在打开工作区…",
+    failed: "重新连接失败。请确认 dsh web 是否仍在运行，稍后重试。",
+    note: "Cookie 续签在后台完成，令牌不会显示在地址栏。",
+  },
+};
+
+const PROBE = [
+  `(function(){`,
+  `var sw=${JSON.stringify(SW_PATH)};`,
+  `var root=location.origin+"/";`,
+  `function clean(){try{navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(g){if(g.scope!==root)g.unregister();});}).catch(function(){});}catch(e){}}`,
+  `fetch(sw,{method:"HEAD",cache:"no-store"}).then(function(r){`,
+  `if(r.ok){navigator.serviceWorker.register(sw,{scope:"/"}).catch(function(){});clean();}`,
+  `else{try{navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(g){g.unregister();});}).catch(function(){});}catch(e){}}`,
+  `}).catch(function(){});`,
+  `})();`,
+].join("");
+
+function loopbackHost(host) {
+  if (typeof host !== "string" || host.length === 0) return false;
+  let hostname;
+  try {
+    hostname = new URL(`http://${host}`).hostname;
+  } catch {
+    return false;
+  }
+  return hostname === "localhost" || hostname === "::1" || hostname.startsWith("127.");
+}
+
+/**
+ * The token must only ever reach a request that plausibly comes from the
+ * machine's own user: a loopback Host header, and browser fetch-metadata
+ * that excludes cross-site drive-by navigations. A missing Sec-Fetch-Site
+ * (old browsers, address-bar tools) falls back to requiring a missing or
+ * same-origin Origin.
+ */
+function fenced(req) {
+  if (!loopbackHost(req.headers.host)) return false;
+  const site = req.headers["sec-fetch-site"];
+  if (site === "same-origin" || site === "none") return true;
+  if (site === undefined) {
+    const origin = req.headers.origin;
+    return origin === undefined || origin === `http://${req.headers.host}`;
+  }
+  return false;
+}
+
+function sendForbidden(res) {
+  res.writeHead(403, {
+    "cache-control": "no-store",
+    "content-type": "text/plain; charset=utf-8",
+    "x-content-type-options": "nosniff",
+  });
+  res.end("forbidden\n");
+}
+
+function pickCopy(req) {
+  const accept = req.headers["accept-language"] ?? "";
+  return /(^|[,;])\s*zh\b/i.test(accept) ? COPY.zh : COPY.en;
+}
+
+function renderPage(copy) {
+  return `<!doctype html>
+<html lang="${copy.lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${copy.title}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:#f6f7f8; color:#1c1e21; }
+  @media (prefers-color-scheme: dark) { body { background:#17191c; color:#e8eaed; } }
+  main { max-width:26rem; padding:2.5rem 2.75rem; border-radius:14px;
+         background:#fff; box-shadow:0 6px 24px rgba(0,0,0,.08); }
+  @media (prefers-color-scheme: dark) { main { background:#22252a; box-shadow:none; } }
+  h1 { font-size:1.15rem; margin:0 0 .6rem; }
+  p { margin:.35rem 0; }
+  .lead { opacity:.85; }
+  button { margin-top:1.2rem; width:100%; padding:.65rem 1rem; font:inherit; font-weight:600;
+           border:0; border-radius:8px; cursor:pointer; background:#2f6fde; color:#fff; }
+  button:hover { filter:brightness(1.08); }
+  button:disabled { opacity:.6; cursor:default; }
+  .status { min-height:1.4em; margin-top:.8rem; font-size:.85rem; opacity:.75; }
+  .note { margin-top:1rem; font-size:.8rem; opacity:.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>${copy.title}</h1>
+  <p class="lead">${copy.lead}</p>
+  <button id="go" type="button">${copy.button}</button>
+  <p class="status" id="status"></p>
+  <p class="note">${copy.note}</p>
+</main>
+<script>
+  var btn=document.getElementById("go"),st=document.getElementById("status");
+  btn.addEventListener("click",function(){
+    btn.disabled=true;st.textContent=${JSON.stringify(copy.working)};
+    fetch(${JSON.stringify(REFRESH_PATH)},{method:"POST",credentials:"same-origin",redirect:"follow",cache:"no-store"})
+      .then(function(r){
+        if(r.ok){st.textContent=${JSON.stringify(copy.done)};location.replace("/");}
+        else{st.textContent=${JSON.stringify(copy.failed)};btn.disabled=false;}
+      })
+      .catch(function(){st.textContent=${JSON.stringify(copy.failed)};btn.disabled=false;});
+  });
+</script>
+</body>
+</html>
+`;
+}
+
+function sendPage(req, res) {
+  const body = renderPage(pickCopy(req));
+  res.writeHead(200, {
+    "cache-control": "no-store",
+    "content-type": "text/html; charset=utf-8",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(req.method === "HEAD" ? undefined : body);
+}
+
+function injectProbe(html) {
+  if (typeof html !== "string" || !html.includes("</body>")) return html;
+  return html.replace("</body>", `<script>${PROBE}</script></body>`);
+}
+
+export const inject = ["webServer", "connection"];
+
+export function apply(ctx, config) {
+  const mode = config?.mode === "auto" ? "auto" : "confirm";
+  const workerTemplate = readWorker();
+
+  const handlePost = (req, res) => {
+    if (!fenced(req)) {
+      sendForbidden(res);
+      return;
+    }
+    let target;
+    try {
+      target = ctx.connection.authenticatedUrl(`http://${req.headers.host}/`);
+    } catch {
+      res.writeHead(500, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    res.writeHead(302, {
+      "cache-control": "no-store",
+      location: target,
+      "referrer-policy": "no-referrer",
+    });
+    res.end();
+  };
+
+  const offRefresh = ctx.webServer.register({
+    kind: "exact",
+    path: REFRESH_PATH,
+    handler: (req, res) => {
+      if (req.method === "POST") {
+        handlePost(req, res);
+        return;
+      }
+      if (req.method === "GET" || req.method === "HEAD") {
+        sendPage(req, res);
+        return;
+      }
+      res.writeHead(405, { allow: "GET, HEAD, POST", "cache-control": "no-store" });
+      res.end();
+    },
+  });
+
+  const offWorker = ctx.webServer.register({
+    kind: "exact",
+    path: SW_PATH,
+    handler: async (req, res) => {
+      let body;
+      try {
+        body = (await workerTemplate).replaceAll("__DSH_AUTH_MODE__", mode);
+      } catch {
+        res.writeHead(404, { "cache-control": "no-store" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "cache-control": "no-cache",
+        "content-type": "text/javascript; charset=utf-8",
+        "x-content-type-options": "nosniff",
+        "service-worker-allowed": "/",
+      });
+      res.end(req.method === "HEAD" ? undefined : body);
+    },
+  });
+
+  const untap = ctx.webServer.tapIndex(injectProbe);
+
+  return () => {
+    offRefresh();
+    offWorker();
+    untap();
+  };
+}
+
+function readWorker() {
+  return readFile(new URL("./lib/sw.js", import.meta.url), "utf8");
+}

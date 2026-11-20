@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh Session Auto-Relogin",
+    "description": "One-click secure reconnection when the dsh web session expires: a Service Worker catches 401 navigations and exchanges a fresh signed cookie in the background. Token never leaves the loopback fence."
+  }
+}

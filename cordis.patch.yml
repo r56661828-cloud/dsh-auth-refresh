@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-auth-refresh
+      name: '@you-renjun/dsh-auth-refresh'
+      config:
+        # confirm: worker swaps a 401 navigation for the confirm page (one click)
+        # auto:    worker repairs the session in the background (no interaction)
+        mode: confirm

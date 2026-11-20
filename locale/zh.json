@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh 会话自动续登",
+    "description": "dsh web 登录态过期时的一键安全重连：Service Worker 拦截 401 导航并在后台换取新签名 Cookie。令牌全程不出本机回环栅栏。"
+  }
+}

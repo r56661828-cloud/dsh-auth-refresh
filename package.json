@@ -1,0 +1,44 @@
+{
+  "name": "@you-renjun/dsh-auth-refresh",
+  "version": "1.0.0",
+  "description": "Secure one-click relogin for the DSH web UI: a Service Worker catches 401 navigations and exchanges a fresh signed cookie behind a loopback fence. The token never leaves this machine.",
+  "type": "module",
+  "icon": "icon.svg",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "auth",
+    "session",
+    "service-worker"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitee.com/you-renjun/dsh-auth-refresh.git"
+  },
+  "homepage": "https://gitee.com/you-renjun/dsh-auth-refresh",
+  "bugs": {
+    "url": "https://gitee.com/you-renjun/dsh-auth-refresh/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib/sw.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
