@@ -53,10 +53,31 @@ const PROBE = [
   `(function(){`,
   `var sw=${JSON.stringify(SW_PATH)};`,
   `var root=location.origin+"/";`,
+  `var KEY="dsh-auth-refresh:notice-v1";`,
   `function clean(){try{navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(g){if(g.scope!==root)g.unregister();});}).catch(function(){});}catch(e){}}`,
+  `function notice(ok){`,
+  `  try{if(localStorage.getItem(KEY))return;localStorage.setItem(KEY,"1");}catch(e){}`,
+  `  try{`,
+  `    var dark=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches;`,
+  `    var d=document.createElement("div");`,
+  `    d.setAttribute("role","status");`,
+  `    d.style.cssText="position:fixed;right:18px;bottom:18px;z-index:2147483000;max-width:min(90vw,420px);padding:13px 14px;border-radius:10px;font:13px/1.55 system-ui,-apple-system,'Segoe UI',sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.22);border:1px solid "+(dark?"rgba(255,255,255,.14)":"rgba(0,0,0,.08)")+";background:"+(dark?"#22252a":"#ffffff")+";color:"+(dark?"#e8eaed":"#1c1e21")+";display:flex;gap:10px;align-items:flex-start";`,
+  `    var t=document.createElement("span");`,
+  `    t.style.flex="1";`,
+  `    var zh=/^zh/i.test(navigator.language||"");`,
+  `    t.textContent=zh?(ok?"dsh-auth-refresh 已启用：自动续登就绪。若某天遇到 401 白页，打开 /__auth-refresh 即可恢复；本地址此后会自动处理。":"dsh-auth-refresh：当前浏览器未启用 Service Worker，无法自动续登。遇到 401 时请手动打开 /__auth-refresh。"):(ok?"dsh-auth-refresh is active: auto-relogin is ready. If you ever hit a 401 page, open /__auth-refresh to recover; this address is handled automatically from now on.":"dsh-auth-refresh: Service Worker is unavailable in this browser, so auto-relogin is off. Open /__auth-refresh manually when you hit a 401 page.");`,
+  `    var b=document.createElement("button");`,
+  `    b.type="button";b.textContent=zh?"知道了":"Got it";`,
+  `    b.style.cssText="flex:none;padding:4px 9px;border-radius:6px;border:1px solid "+(dark?"rgba(255,255,255,.2)":"rgba(0,0,0,.15)")+";background:transparent;color:inherit;font:inherit;cursor:pointer";`,
+  `    b.onclick=function(){if(d.parentNode)d.parentNode.removeChild(d);};`,
+  `    d.appendChild(t);d.appendChild(b);`,
+  `    document.body.appendChild(d);`,
+  `  }catch(e){}`,
+  `}`,
+  `if(!("serviceWorker" in navigator)){notice(false);return;}`,
   `fetch(sw,{method:"HEAD",cache:"no-store"}).then(function(r){`,
-  `if(r.ok){navigator.serviceWorker.register(sw,{scope:"/"}).catch(function(){});clean();}`,
-  `else{try{navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(g){g.unregister();});}).catch(function(){});}catch(e){}}`,
+  `if(!r.ok){notice(false);return;}`,
+  `navigator.serviceWorker.register(sw,{scope:"/"}).then(function(){notice(true);clean();}).catch(function(){notice(false);});`,
   `}).catch(function(){});`,
   `})();`,
 ].join("");
@@ -72,14 +93,28 @@ function loopbackHost(host) {
   return hostname === "localhost" || hostname === "::1" || hostname.startsWith("127.");
 }
 
+/** Normalize an IPv4-mapped IPv6 peer address and test it for loopback. */
+function loopbackPeer(address) {
+  if (typeof address !== "string") return false;
+  const bare = address.startsWith("::ffff:") ? address.slice(7) : address;
+  return bare === "::1" || bare === "0:0:0:0:0:0:0:1" || bare.startsWith("127.");
+}
+
 /**
  * The token must only ever reach a request that plausibly comes from the
- * machine's own user: a loopback Host header, and browser fetch-metadata
- * that excludes cross-site drive-by navigations. A missing Sec-Fetch-Site
- * (old browsers, address-bar tools) falls back to requiring a missing or
- * same-origin Origin.
+ * machine's own user: a loopback peer socket, a loopback Host header, and
+ * browser fetch-metadata that excludes cross-site drive-by navigations. A
+ * missing Sec-Fetch-Site (old browsers, address-bar tools) falls back to
+ * requiring a missing or same-origin Origin.
+ *
+ * The peer check is the second, independent fence: with it a listener bound to
+ * a LAN address can no longer be reached by a remote client forging
+ * `Host: 127.0.0.1`. Deployments whose legitimate browsers arrive through a
+ * non-loopback hop (WSL NAT forwarding is the common case) must opt out with
+ * `allowNonLoopback`, accepting that only the Host/Sec-Fetch checks remain.
  */
-function fenced(req) {
+function fenced(req, allowNonLoopback) {
+  if (!allowNonLoopback && !loopbackPeer(req.socket?.remoteAddress)) return false;
   if (!loopbackHost(req.headers.host)) return false;
   const site = req.headers["sec-fetch-site"];
   if (site === "same-origin" || site === "none") return true;
@@ -176,10 +211,11 @@ export const inject = ["webServer", "connection"];
 
 export function apply(ctx, config) {
   const mode = config?.mode === "auto" ? "auto" : "confirm";
+  const allowNonLoopback = config?.allowNonLoopback === true;
   const workerTemplate = readWorker();
 
   const handlePost = (req, res) => {
-    if (!fenced(req)) {
+    if (!fenced(req, allowNonLoopback)) {
       sendForbidden(res);
       return;
     }

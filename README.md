@@ -18,13 +18,15 @@ DSH Web 的登录态有固定有效期。过期后浏览器停在 401 页面，�
 
 ## 安装
 
-从 Gitee 安装（需要 DSH ≥ 0.2.2-rc.1）：
+从 Gitee 安装（需要 DSH ≥ 0.2.2-rc.5）：
 
 ```sh
 dsh plugin --profile web add git+https://gitee.com/you-renjun/dsh-auth-refresh.git
 ```
 
 装完重启一次 `dsh web`（或让 profile 的 patch 重新加载），然后刷新浏览器页面。页面加载时插件会自动注册 Service Worker。
+
+> **首次使用提示**：Service Worker 只能在“认证成功后的页面”上注册，所以每个访问地址（`127.0.0.1` 与 `localhost` 是两个独立 origin）**第一次**需要人工打开一次 `http://<地址>:3080/__auth-refresh`。登录成功后页面会显示一条一次性提示，说明这一点；此后该地址遇到 401 会自动出现确认页，点一下即可恢复。浏览器不支持 Service Worker 时，提示会改为“请手动打开 `/__auth-refresh`”。
 
 > 本包不含构建脚本，`client.js` 类产物也不存在，因此**不需要 `allowBuilds` 授权**。
 
@@ -40,6 +42,13 @@ dsh plugin --profile web add git+https://gitee.com/you-renjun/dsh-auth-refresh.g
 ```
 
 `mode` 只接受 `confirm` 和 `auto`，其它值一律按 `confirm` 处理。
+
+`allowNonLoopback`（默认 `false`）控制第二道栅栏：默认只接受**回环客户端**（`127.0.0.1` / `::1`），这样即使 dsh web 被改成监听局域网地址，远程客户端也无法伪造 `Host: 127.0.0.1` 换取令牌。若你的浏览器必须经过非回环跳转才能到达 dsh（典型是 WSL **NAT** 模式下 Windows 浏览器经网关进入；WSL **镜像** 模式与原生 Linux 不受影响），把它设为 `true`，此时只剩 Host 与 `Sec-Fetch-Site` 两道校验：
+
+```yaml
+  config:
+    allowNonLoopback: true
+```
 
 ## 卸载
 
@@ -61,7 +70,7 @@ dsh plugin --profile web remove @you-renjun/dsh-auth-refresh
 
 ## 兼容性
 
-- 需要 `engines.dsh >= 0.2.2-rc.1`。
+- 需要 `engines.dsh >= 0.2.2-rc.5`。
 - 只在 DSH Web（`dsh web`）下有意义；headless profile 里不会激活。
 - Service Worker 需要安全上下文：`localhost` / `127.0.0.1` 满足条件，通过普通 HTTP 暴露到局域网的地址不满足。
 
