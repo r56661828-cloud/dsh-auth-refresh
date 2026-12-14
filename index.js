@@ -1,19 +1,21 @@
 /**
  * dsh-auth-refresh — secure one-click relogin for the dsh web UI.
  *
- * Adds exactly two public routes on the web carrier:
+ * Adds these public routes on the web carrier:
  *
  *   GET  /__auth-refresh    confirm page: explains the expired session, one button.
- *   POST /__auth-refresh    loopback + Sec-Fetch-Site fence, then 302 to the
- *                           current process token URL from
+ *   GET  /auth              short, guessable alias for the same page.
+ *   POST /__auth-refresh    loopback + peer + Sec-Fetch-Site fence, then 302 to
+ *   POST /auth              the current process token URL from
  *                           ctx.connection.authenticatedUrl(). Cookie minting
  *                           itself stays inside dsh's own authorizeIndex — this
  *                           plugin never touches secrets or signing.
  *   GET  /__dsh-auth/sw.js  the Service Worker (mode injected at serve time).
  *
- * Every authenticated index.html receives a one-line probe via
- * webServer.tapIndex: it registers the worker, or unregisters a stale one when
- * this plugin is gone (self-cleanup on uninstall).
+ * Every authenticated index.html receives a probe via webServer.tapIndex: it
+ * registers the worker (or unregisters a stale one when this plugin is gone)
+ * The always-visible session badge is a Client plugin (client.js) registered in
+ * the sidebar-footer action slot, so dsh owns its placement and styling.
  *
  * The worker only acts on top-level GET navigations that come back 401:
  *   mode=confirm → swap the 401 body for the confirm page (one click);
@@ -24,6 +26,7 @@
 import { readFile } from "node:fs/promises";
 
 const REFRESH_PATH = "/__auth-refresh";
+const RENEW_PATH = "/auth";
 const SW_PATH = "/__dsh-auth/sw.js";
 
 const COPY = {
@@ -65,7 +68,7 @@ const PROBE = [
   `    var t=document.createElement("span");`,
   `    t.style.flex="1";`,
   `    var zh=/^zh/i.test(navigator.language||"");`,
-  `    t.textContent=zh?(ok?"dsh-auth-refresh 已启用：自动续登就绪。若某天遇到 401 白页，打开 /__auth-refresh 即可恢复；本地址此后会自动处理。":"dsh-auth-refresh：当前浏览器未启用 Service Worker，无法自动续登。遇到 401 时请手动打开 /__auth-refresh。"):(ok?"dsh-auth-refresh is active: auto-relogin is ready. If you ever hit a 401 page, open /__auth-refresh to recover; this address is handled automatically from now on.":"dsh-auth-refresh: Service Worker is unavailable in this browser, so auto-relogin is off. Open /__auth-refresh manually when you hit a 401 page.");`,
+  `    t.textContent=zh?(ok?"dsh-auth-refresh 已启用：自动续登就绪。若某天遇到 401 白页，打开 /auth 即可恢复；本地址此后会自动处理。":"dsh-auth-refresh：当前浏览器未启用 Service Worker，无法自动续登。遇到 401 时请手动打开 /auth。"):(ok?"dsh-auth-refresh is active: auto-relogin is ready. If you ever hit a 401 page, open /auth to recover; this address is handled automatically from now on.":"dsh-auth-refresh: Service Worker is unavailable in this browser, so auto-relogin is off. Open /auth manually when you hit a 401 page.");`,
   `    var b=document.createElement("button");`,
   `    b.type="button";b.textContent=zh?"知道了":"Got it";`,
   `    b.style.cssText="flex:none;padding:4px 9px;border-radius:6px;border:1px solid "+(dark?"rgba(255,255,255,.2)":"rgba(0,0,0,.15)")+";background:transparent;color:inherit;font:inherit;cursor:pointer";`,
@@ -235,21 +238,29 @@ export function apply(ctx, config) {
     res.end();
   };
 
+  const refreshHandler = (req, res) => {
+    if (req.method === "POST") {
+      handlePost(req, res);
+      return;
+    }
+    if (req.method === "GET" || req.method === "HEAD") {
+      sendPage(req, res);
+      return;
+    }
+    res.writeHead(405, { allow: "GET, HEAD, POST", "cache-control": "no-store" });
+    res.end();
+  };
+
   const offRefresh = ctx.webServer.register({
     kind: "exact",
     path: REFRESH_PATH,
-    handler: (req, res) => {
-      if (req.method === "POST") {
-        handlePost(req, res);
-        return;
-      }
-      if (req.method === "GET" || req.method === "HEAD") {
-        sendPage(req, res);
-        return;
-      }
-      res.writeHead(405, { allow: "GET, HEAD, POST", "cache-control": "no-store" });
-      res.end();
-    },
+    handler: refreshHandler,
+  });
+
+  const offRenew = ctx.webServer.register({
+    kind: "exact",
+    path: RENEW_PATH,
+    handler: refreshHandler,
   });
 
   const offWorker = ctx.webServer.register({
@@ -278,6 +289,7 @@ export function apply(ctx, config) {
 
   return () => {
     offRefresh();
+    offRenew();
     offWorker();
     untap();
   };
