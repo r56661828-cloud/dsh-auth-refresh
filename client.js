@@ -10,6 +10,7 @@
 
 (function () {
   var SLOT = "sidebar.footer.action";
+  var NS = "dsh-auth-refresh";
   var RENEW = "/auth";
   var MAX_DAYS = 30;
   var KEY = "dsh-auth-refresh:renewed-at";
@@ -53,11 +54,33 @@
     return Math.max(0, Math.min(MAX_DAYS, left));
   }
 
+  function provideLocale(ctx) {
+    var zh = {
+      label: "dsh 会话",
+      renewing: "续期中…",
+      renewed: "已续期",
+      failed: "续期失败",
+      renewIn: "续期 {days} 天",
+      title: "dsh 会话可续期；点击立即续期（约 30 天）",
+    };
+    var en = {
+      label: "dsh session",
+      renewing: "Renewing…",
+      renewed: "Renewed",
+      failed: "Failed",
+      renewIn: "Renew in {days}d",
+      title: "Renew the dsh session; click to renew now (30 days)",
+    };
+    ctx.effect(function () {
+      return ctx.locale.register(NS, { zh: zh, en: en });
+    }, "label");
+  }
+
   function Badge(props) {
     var R = getReact();
     var h = R.createElement;
-    var zh = /^zh/i.test(navigator.language || "");
     var wide = !props || props.wide !== false;
+    var t = props.t;
 
     var leftState = R.useState(function () {
       // No baseline yet: treat this load as a fresh renewal so the badge stays
@@ -120,15 +143,13 @@
 
     var warn = left !== null && left <= 3;
     var text;
-    if (phase === "busy") text = zh ? "续期中…" : "Renewing…";
-    else if (phase === "done") text = zh ? "已续期" : "Renewed";
-    else if (phase === "fail") text = zh ? "续期失败" : "Failed";
-    else text = zh ? "续期 " + left + " 天" : "Renew in " + left + "d";
+    if (phase === "busy") text = t("renewing");
+    else if (phase === "done") text = t("renewed");
+    else if (phase === "fail") text = t("failed");
+    else text = t("renewIn", { days: String(left) });
 
     var cls = "dar-badge" + (warn ? " dar-warn" : "") + (wide ? "" : " dar-compact");
-    var title = zh
-      ? "dsh 会话可续期；点击立即续期（约 " + MAX_DAYS + " 天）"
-      : "Renew the dsh session; click to renew now (" + MAX_DAYS + " days)";
+    var title = t("title");
 
     return h(
       "div",
@@ -155,11 +176,21 @@
       var R = require("react");
       provideReact(R);
       return {
-        inject: ["slots"],
+        inject: ["slots", "locale"],
         apply: function (ctx) {
+          provideLocale(ctx);
+          var t = ctx.locale.bind(NS);
           ctx.slots.inject(SLOT, function () {
             return ctx.slots.register(
-              { name: SLOT, id: "dsh-auth-refresh", order: 90, label: "dsh session" },
+              {
+                name: SLOT,
+                id: "dsh-auth-refresh",
+                order: 90,
+                locale: NS,
+                label: function () {
+                  return t("label");
+                },
+              },
               function (props) {
                 return getReact().createElement(Badge, props || {});
               },

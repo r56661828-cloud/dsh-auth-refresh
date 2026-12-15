@@ -6,10 +6,12 @@
  *   GET  /__auth-refresh    confirm page: explains the expired session, one button.
  *   GET  /auth              short, guessable alias for the same page.
  *   POST /__auth-refresh    loopback + peer + Sec-Fetch-Site fence, then 302 to
- *   POST /auth              the current process token URL from
- *                           ctx.connection.authenticatedUrl(). Cookie minting
- *                           itself stays inside dsh's own authorizeIndex — this
- *                           plugin never touches secrets or signing.
+ *   POST /auth              the current process token URL contributed by the
+ *                           token provider through the public
+ *                           `webserver/entry-url` event (emitted on demand).
+ *                           Cookie minting itself stays inside dsh's own
+ *                           authorizeIndex — this plugin never touches secrets
+ *                           or signing.
  *   GET  /__dsh-auth/sw.js  the Service Worker (mode injected at serve time).
  *
  * Every authenticated index.html receives a probe via webServer.tapIndex: it
@@ -67,7 +69,7 @@ const PROBE = [
   `    d.style.cssText="position:fixed;right:18px;bottom:18px;z-index:2147483000;max-width:min(90vw,420px);padding:13px 14px;border-radius:10px;font:13px/1.55 system-ui,-apple-system,'Segoe UI',sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.22);border:1px solid "+(dark?"rgba(255,255,255,.14)":"rgba(0,0,0,.08)")+";background:"+(dark?"#22252a":"#ffffff")+";color:"+(dark?"#e8eaed":"#1c1e21")+";display:flex;gap:10px;align-items:flex-start";`,
   `    var t=document.createElement("span");`,
   `    t.style.flex="1";`,
-  `    var zh=/^zh/i.test(navigator.language||"");`,
+  `    var zh=/^zh/i.test(document.documentElement.lang||navigator.language||"");`,
   `    t.textContent=zh?(ok?"dsh-auth-refresh 已启用：自动续登就绪。若某天遇到 401 白页，打开 /auth 即可恢复；本地址此后会自动处理。":"dsh-auth-refresh：当前浏览器未启用 Service Worker，无法自动续登。遇到 401 时请手动打开 /auth。"):(ok?"dsh-auth-refresh is active: auto-relogin is ready. If you ever hit a 401 page, open /auth to recover; this address is handled automatically from now on.":"dsh-auth-refresh: Service Worker is unavailable in this browser, so auto-relogin is off. Open /auth manually when you hit a 401 page.");`,
   `    var b=document.createElement("button");`,
   `    b.type="button";b.textContent=zh?"知道了":"Got it";`,
@@ -126,6 +128,52 @@ function fenced(req, allowNonLoopback) {
     return origin === undefined || origin === `http://${req.headers.host}`;
   }
   return false;
+}
+
+/**
+ * Resolve this process's authenticated entry URL. The token provider
+ * contributes it through the public `webserver/entry-url` event, so emitting
+ * the event on demand always yields the live process token, never a stale one.
+ */
+function authenticatedTarget(ctx, host) {
+  let base;
+  try {
+    base = new URL(`http://${host}/`);
+  } catch {
+    return undefined;
+  }
+  const entries = [];
+  let dispatchError;
+  try {
+    ctx.emit(ctx.webServer, "webserver/entry-url", base.href, entries);
+  } catch (error) {
+    // Cordis collects synchronous listener failures and rethrows as an
+    // AggregateError only after every listener has run, so entries already
+    // contributed by surviving listeners (the token provider) stay usable.
+    // Keep them; only give up — and only then report — when nothing valid
+    // was contributed.
+    dispatchError = error;
+  }
+  if (Array.isArray(entries)) {
+    const entry = entries.find(
+      (item) => item && item.open === true && typeof item.url === "string",
+    );
+    if (entry) {
+      try {
+        const target = new URL(entry.url);
+        if (target.origin === base.origin) return target.href;
+      } catch {
+        // invalid entry URL: fall through to the failure path below
+      }
+    }
+  }
+  if (dispatchError !== undefined) {
+    ctx.logger?.warn?.(
+      "dsh-auth-refresh: webserver/entry-url dispatch failed",
+      dispatchError,
+    );
+  }
+  return undefined;
 }
 
 function sendForbidden(res) {
@@ -210,7 +258,9 @@ function injectProbe(html) {
   return html.replace("</body>", `<script>${PROBE}</script></body>`);
 }
 
-export const inject = ["webServer", "connection"];
+export const name = "dsh-auth-refresh";
+
+export const inject = ["webServer"];
 
 export function apply(ctx, config) {
   const mode = config?.mode === "auto" ? "auto" : "confirm";
@@ -222,12 +272,13 @@ export function apply(ctx, config) {
       sendForbidden(res);
       return;
     }
-    let target;
-    try {
-      target = ctx.connection.authenticatedUrl(`http://${req.headers.host}/`);
-    } catch {
-      res.writeHead(500, { "cache-control": "no-store" });
-      res.end();
+    const target = authenticatedTarget(ctx, req.headers.host);
+    if (target === undefined) {
+      res.writeHead(503, {
+        "cache-control": "no-store",
+        "content-type": "text/plain; charset=utf-8",
+      });
+      res.end("no login token is available; reopen the URL printed by dsh web.\n");
       return;
     }
     res.writeHead(302, {
@@ -254,18 +305,21 @@ export function apply(ctx, config) {
   const offRefresh = ctx.webServer.register({
     kind: "exact",
     path: REFRESH_PATH,
+    auth: "anonymous",
     handler: refreshHandler,
   });
 
   const offRenew = ctx.webServer.register({
     kind: "exact",
     path: RENEW_PATH,
+    auth: "anonymous",
     handler: refreshHandler,
   });
 
   const offWorker = ctx.webServer.register({
     kind: "exact",
     path: SW_PATH,
+    auth: "anonymous",
     handler: async (req, res) => {
       let body;
       try {

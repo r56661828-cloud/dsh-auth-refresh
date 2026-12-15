@@ -1,6 +1,6 @@
 {
   "name": "@you-renjun/dsh-auth-refresh",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Secure one-click relogin for the DSH web UI: a Service Worker catches 401 navigations and exchanges a fresh signed cookie behind a loopback fence. The token never leaves this machine.",
   "type": "module",
   "icon": "icon.svg",
@@ -22,10 +22,14 @@
     "url": "https://gitee.com/you-renjun/dsh-auth-refresh/issues"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
   },
   "exports": {
     ".": "./index.js",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./client": "./client.js"
@@ -44,7 +48,11 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   }
 }
